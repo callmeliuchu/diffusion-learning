@@ -1,0 +1,734 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DDPM 正向与反向详细推导</title>
+
+  <!-- MathJax: render LaTeX formulas in browser -->
+  <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['$', '$'], ['\\(', '\\)']],
+        displayMath: [['$$', '$$'], ['\\[', '\\]']],
+        processEscapes: true,
+        tags: 'ams'
+      },
+      svg: {
+        fontCache: 'global'
+      }
+    };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+
+  <style>
+    :root {
+      --bg: #f7f7f8;
+      --paper: #ffffff;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --accent: #2563eb;
+      --code-bg: #f3f4f6;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans SC",
+        "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+      line-height: 1.75;
+    }
+
+    .page {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 48px 20px 80px;
+    }
+
+    article {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 42px 52px;
+      box-shadow: 0 18px 50px rgba(15, 23, 42, 0.08);
+    }
+
+    h1, h2, h3, h4 {
+      line-height: 1.35;
+      margin-top: 2.1em;
+      margin-bottom: 0.75em;
+      color: #111827;
+    }
+
+    h1 {
+      font-size: 2.2rem;
+      margin-top: 0;
+      padding-bottom: 0.45em;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h2 {
+      font-size: 1.55rem;
+      border-left: 5px solid var(--accent);
+      padding-left: 12px;
+    }
+
+    h3 {
+      font-size: 1.25rem;
+    }
+
+    p {
+      margin: 0.9em 0;
+    }
+
+    a {
+      color: var(--accent);
+    }
+
+    code {
+      background: var(--code-bg);
+      border-radius: 5px;
+      padding: 0.12em 0.32em;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92em;
+    }
+
+    pre {
+      overflow-x: auto;
+      background: #111827;
+      color: #f9fafb;
+      padding: 18px 20px;
+      border-radius: 12px;
+      line-height: 1.55;
+    }
+
+    pre code {
+      background: transparent;
+      color: inherit;
+      padding: 0;
+    }
+
+    blockquote {
+      margin: 1.2em 0;
+      padding: 0.8em 1em;
+      border-left: 4px solid var(--accent);
+      background: #eff6ff;
+      color: #1e3a8a;
+      border-radius: 0 10px 10px 0;
+    }
+
+    ul, ol {
+      padding-left: 1.5em;
+    }
+
+    li {
+      margin: 0.35em 0;
+    }
+
+    hr {
+      border: 0;
+      border-top: 1px solid var(--border);
+      margin: 2em 0;
+    }
+
+    mjx-container[jax="SVG"][display="true"] {
+      overflow-x: auto;
+      overflow-y: hidden;
+      padding: 0.5em 0;
+    }
+
+    .meta {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-bottom: 2em;
+    }
+
+    @media print {
+      body {
+        background: #fff;
+      }
+      .page {
+        max-width: none;
+        padding: 0;
+      }
+      article {
+        border: 0;
+        box-shadow: none;
+        padding: 0;
+      }
+    }
+
+    @media (max-width: 700px) {
+      article {
+        padding: 28px 20px;
+      }
+      h1 {
+        font-size: 1.75rem;
+      }
+      h2 {
+        font-size: 1.35rem;
+      }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <article>
+      <div class="meta">DDPM 正向与反向推导笔记 · MathJax 渲染版</div>
+      <h1 id="ddpm-正向与反向过程详细推导">DDPM 正向与反向过程详细推导</h1>
+<p>本文系统整理 DDPM（Denoising Diffusion Probabilistic Model）的核心数学推导，重点包括：</p>
+<ol>
+<li>正向扩散过程 \(q(x_t|x_{t-1})\)</li>
+<li>正向闭式分布 \(q(x_t|x_0)\)</li>
+<li>真实反向后验 \(q(x_{t-1}|x_t,x_0)\)</li>
+<li>后验均值 \(\tilde\mu_t\) 与方差 \(\tilde\beta_t\) 的推导</li>
+<li>从后验均值到噪声预测形式</li>
+<li>DDPM 反向采样公式</li>
+<li>训练目标为什么变成噪声 MSE</li>
+</ol>
+<hr>
+<h2 id="0-基本记号">0. 基本记号</h2>
+<p>DDPM 设定一个长度为 \(T\) 的噪声调度：</p>
+<p>\[ \beta_1,\beta_2,\dots,\beta_T \]</p>
+<p>其中：</p>
+<p>\[ 0&lt;\beta_t&lt;1 \]</p>
+<p>定义：</p>
+<p>\[ \alpha_t = 1-\beta_t \]</p>
+<p>定义累计乘积：</p>
+<p>\[ \bar\alpha_t = \prod_{s=1}^{t}\alpha_s \]</p>
+<p>即：</p>
+<p>\[ \bar\alpha_t = \alpha_1\alpha_2\cdots\alpha_t \]</p>
+<p>并且：</p>
+<p>\[ \bar\alpha_t = \alpha_t\bar\alpha_{t-1} \]</p>
+<p>这个关系在后续推导中会反复使用。</p>
+<hr>
+<h1 id="1-正向扩散过程">1. 正向扩散过程</h1>
+<h2 id="1-1-正向一步加噪定义">1.1 正向一步加噪定义</h2>
+<p>DDPM 人为定义一个固定的马尔可夫加噪过程：</p>
+<p>\[ q(x_t|x_{t-1}) = \mathcal N \left( x_t; \sqrt{1-\beta_t}x_{t-1}, \beta_t I \right) \]</p>
+<p>由于：</p>
+<p>\[ \alpha_t = 1-\beta_t \]</p>
+<p>所以也可以写成：</p>
+<p>\[ q(x_t|x_{t-1}) = \mathcal N \left( x_t; \sqrt{\alpha_t}x_{t-1}, (1-\alpha_t)I \right) \]</p>
+<p>这表示在每一步中：</p>
+<ul>
+<li>原信号 \(x_{t-1}\) 被乘上 \(\sqrt{\alpha_t}\)</li>
+<li>同时加入方差为 \(\beta_t I\) 的高斯噪声</li>
+</ul>
+<hr>
+<h2 id="1-2-从高斯分布到采样形式">1.2 从高斯分布到采样形式</h2>
+<p>如果：</p>
+<p>\[ x\sim \mathcal N(\mu,\sigma^2 I) \]</p>
+<p>则可以重参数化为：</p>
+<p>\[ x = \mu + \sigma\epsilon \]</p>
+<p>其中：</p>
+<p>\[ \epsilon\sim\mathcal N(0,I) \]</p>
+<p>因此，对于：</p>
+<p>\[ q(x_t|x_{t-1}) = \mathcal N \left( x_t; \sqrt{\alpha_t}x_{t-1}, (1-\alpha_t)I \right) \]</p>
+<p>可写成：</p>
+<p>\[ x_t = \sqrt{\alpha_t}x_{t-1} + \sqrt{1-\alpha_t}\epsilon_t \]</p>
+<p>由于：</p>
+<p>\[ 1-\alpha_t=\beta_t \]</p>
+<p>所以：</p>
+<p>\[ x_t = \sqrt{\alpha_t}x_{t-1} + \sqrt{\beta_t}\epsilon_t \]</p>
+<p>其中：</p>
+<p>\[ \epsilon_t\sim\mathcal N(0,I) \]</p>
+<p>这就是正向一步加噪的采样式。</p>
+<hr>
+<h1 id="2-正向闭式公式-q-x-t-x-0">2. 正向闭式公式 \(q(x_t|x_0)\)</h1>
+<p>我们希望推导：</p>
+<p>\[ q(x_t|x_0) = \mathcal N \left( x_t; \sqrt{\bar\alpha_t}x_0, (1-\bar\alpha_t)I \right) \]</p>
+<p>等价的采样式为：</p>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<p>其中：</p>
+<p>\[ \epsilon\sim\mathcal N(0,I) \]</p>
+<hr>
+<h2 id="2-1-t-1-的情况">2.1 \(t=1\) 的情况</h2>
+<p>由一步加噪公式：</p>
+<p>\[ x_1 = \sqrt{\alpha_1}x_0 + \sqrt{1-\alpha_1}\epsilon_1 \]</p>
+<p>因为：</p>
+<p>\[ \bar\alpha_1=\alpha_1 \]</p>
+<p>所以：</p>
+<p>\[ x_1 = \sqrt{\bar\alpha_1}x_0 + \sqrt{1-\bar\alpha_1}\epsilon_1 \]</p>
+<p>因此：</p>
+<p>\[ q(x_1|x_0) = \mathcal N \left( x_1; \sqrt{\bar\alpha_1}x_0, (1-\bar\alpha_1)I \right) \]</p>
+<hr>
+<h2 id="2-2-t-2-的情况">2.2 \(t=2\) 的情况</h2>
+<p>第二步：</p>
+<p>\[ x_2 = \sqrt{\alpha_2}x_1 + \sqrt{1-\alpha_2}\epsilon_2 \]</p>
+<p>将 \(x_1\) 代入：</p>
+<p>\[ x_2 = \sqrt{\alpha_2} \left( \sqrt{\alpha_1}x_0 + \sqrt{1-\alpha_1}\epsilon_1 \right) + \sqrt{1-\alpha_2}\epsilon_2 \]</p>
+<p>展开：</p>
+<p>\[ x_2 = \sqrt{\alpha_1\alpha_2}x_0 + \sqrt{\alpha_2(1-\alpha_1)}\epsilon_1 + \sqrt{1-\alpha_2}\epsilon_2 \]</p>
+<p>噪声项为：</p>
+<p>\[ \sqrt{\alpha_2(1-\alpha_1)}\epsilon_1 + \sqrt{1-\alpha_2}\epsilon_2 \]</p>
+<p>由于 \(\epsilon_1,\epsilon_2\) 独立且都服从标准高斯，线性组合仍然是高斯。</p>
+<p>令：</p>
+<p>\[ a=\sqrt{\alpha_2(1-\alpha_1)} \]</p>
+<p>\[ b=\sqrt{1-\alpha_2} \]</p>
+<p>则：</p>
+<p>\[ a\epsilon_1+b\epsilon_2 \sim \mathcal N(0,(a^2+b^2)I) \]</p>
+<p>计算：</p>
+<p>\[ a^2+b^2 = \alpha_2(1-\alpha_1)+(1-\alpha_2) \]</p>
+<p>展开：</p>
+<p>\[ = \alpha_2-\alpha_1\alpha_2+1-\alpha_2 \]</p>
+<p>抵消 \(\alpha_2\)：</p>
+<p>\[ = 1-\alpha_1\alpha_2 \]</p>
+<p>所以：</p>
+<p>\[ a\epsilon_1+b\epsilon_2 = \sqrt{1-\alpha_1\alpha_2}\epsilon \]</p>
+<p>其中：</p>
+<p>\[ \epsilon\sim\mathcal N(0,I) \]</p>
+<p>因此：</p>
+<p>\[ x_2 = \sqrt{\alpha_1\alpha_2}x_0 + \sqrt{1-\alpha_1\alpha_2}\epsilon \]</p>
+<p>因为：</p>
+<p>\[ \bar\alpha_2=\alpha_1\alpha_2 \]</p>
+<p>所以：</p>
+<p>\[ x_2 = \sqrt{\bar\alpha_2}x_0 + \sqrt{1-\bar\alpha_2}\epsilon \]</p>
+<hr>
+<h2 id="2-3-推广到任意-t">2.3 推广到任意 \(t\)</h2>
+<p>假设：</p>
+<p>\[ x_{t-1} = \sqrt{\bar\alpha_{t-1}}x_0 + \sqrt{1-\bar\alpha_{t-1}}\epsilon \]</p>
+<p>正向一步为：</p>
+<p>\[ x_t = \sqrt{\alpha_t}x_{t-1} + \sqrt{1-\alpha_t}\epsilon_t \]</p>
+<p>代入假设：</p>
+<p>\[ x_t = \sqrt{\alpha_t} \left( \sqrt{\bar\alpha_{t-1}}x_0 + \sqrt{1-\bar\alpha_{t-1}}\epsilon \right) + \sqrt{1-\alpha_t}\epsilon_t \]</p>
+<p>展开：</p>
+<p>\[ x_t = \sqrt{\alpha_t\bar\alpha_{t-1}}x_0 + \sqrt{\alpha_t(1-\bar\alpha_{t-1})}\epsilon + \sqrt{1-\alpha_t}\epsilon_t \]</p>
+<p>因为：</p>
+<p>\[ \bar\alpha_t=\alpha_t\bar\alpha_{t-1} \]</p>
+<p>所以第一项为：</p>
+<p>\[ \sqrt{\bar\alpha_t}x_0 \]</p>
+<p>噪声部分为：</p>
+<p>\[ \sqrt{\alpha_t(1-\bar\alpha_{t-1})}\epsilon + \sqrt{1-\alpha_t}\epsilon_t \]</p>
+<p>其方差系数为：</p>
+<p>\[ \alpha_t(1-\bar\alpha_{t-1})+(1-\alpha_t) \]</p>
+<p>展开：</p>
+<p>\[ = \alpha_t-\alpha_t\bar\alpha_{t-1}+1-\alpha_t \]</p>
+<p>抵消：</p>
+<p>\[ = 1-\alpha_t\bar\alpha_{t-1} \]</p>
+<p>由于：</p>
+<p>\[ \alpha_t\bar\alpha_{t-1}=\bar\alpha_t \]</p>
+<p>所以：</p>
+<p>\[ = 1-\bar\alpha_t \]</p>
+<p>因此噪声项可以合并为：</p>
+<p>\[ \sqrt{1-\bar\alpha_t}\epsilon&#x27; \]</p>
+<p>其中：</p>
+<p>\[ \epsilon&#x27;\sim\mathcal N(0,I) \]</p>
+<p>于是：</p>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<p>因此：</p>
+<p>\[ q(x_t|x_0) = \mathcal N \left( x_t; \sqrt{\bar\alpha_t}x_0, (1-\bar\alpha_t)I \right) \]</p>
+<hr>
+<h2 id="2-4-正向闭式公式的意义">2.4 正向闭式公式的意义</h2>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<p>可以理解为：</p>
+<p>\[ x_t = \text{剩余原图信号} + \text{累计高斯噪声} \]</p>
+<p>其中：</p>
+<p>\[ \sqrt{\bar\alpha_t}x_0 \]</p>
+<p>表示保留下来的原图成分，</p>
+<p>\[ \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<p>表示累计噪声成分。</p>
+<p>当 \(t\) 越大，\(\bar\alpha_t\) 越小。当：</p>
+<p>\[ \bar\alpha_T\approx 0 \]</p>
+<p>有：</p>
+<p>\[ x_T\approx \epsilon\sim\mathcal N(0,I) \]</p>
+<p>所以正向过程会把真实数据逐渐变成标准高斯噪声。</p>
+<hr>
+<h1 id="3-逆向过程的目标">3. 逆向过程的目标</h1>
+<p>正向过程为：</p>
+<p>\[ x_0\rightarrow x_1\rightarrow \cdots\rightarrow x_T \]</p>
+<p>生成时希望反过来：</p>
+<p>\[ x_T\rightarrow x_{T-1}\rightarrow \cdots\rightarrow x_0 \]</p>
+<p>理论上我们希望得到：</p>
+<p>\[ q(x_{t-1}|x_t) \]</p>
+<p>但它依赖未知的数据分布，因此不好直接计算。</p>
+<p>训练时 \(x_0\) 是已知的，因此可以推导：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) \]</p>
+<p>这个分布叫真实后验，它可以解析计算。</p>
+<p>DDPM 用神经网络定义：</p>
+<p>\[ p_\theta(x_{t-1}|x_t) \]</p>
+<p>去逼近：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) \]</p>
+<hr>
+<h1 id="4-真实反向后验-q-x-t-1-x-t-x-0">4. 真实反向后验 \(q(x_{t-1}|x_t,x_0)\)</h1>
+<p>目标是推导：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) = \mathcal N \left( x_{t-1}; \tilde\mu_t(x_t,x_0), \tilde\beta_t I \right) \]</p>
+<p>其中：</p>
+<p>\[ \tilde\beta_t = \frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\beta_t \]</p>
+<p>\[ \tilde\mu_t(x_t,x_0) = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t}x_0 + \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}x_t \]</p>
+<hr>
+<h2 id="4-1-贝叶斯公式">4.1 贝叶斯公式</h2>
+<p>从贝叶斯公式：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) = \frac{ q(x_t|x_{t-1},x_0)q(x_{t-1}|x_0) }{ q(x_t|x_0) } \]</p>
+<p>由于正向过程是马尔可夫链：</p>
+<p>\[ x_0\rightarrow x_{t-1}\rightarrow x_t \]</p>
+<p>所以：</p>
+<p>\[ q(x_t|x_{t-1},x_0) = q(x_t|x_{t-1}) \]</p>
+<p>因此：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) = \frac{ q(x_t|x_{t-1})q(x_{t-1}|x_0) }{ q(x_t|x_0) } \]</p>
+<p>分母 \(q(x_t|x_0)\) 与 \(x_{t-1}\) 无关，因此：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) \propto q(x_t|x_{t-1})q(x_{t-1}|x_0) \]</p>
+<hr>
+<h2 id="4-2-写出两个高斯分布">4.2 写出两个高斯分布</h2>
+<p>第一个：</p>
+<p>\[ q(x_t|x_{t-1}) = \mathcal N \left( x_t; \sqrt{\alpha_t}x_{t-1}, \beta_t I \right) \]</p>
+<p>第二个由正向闭式公式得到：</p>
+<p>\[ q(x_{t-1}|x_0) = \mathcal N \left( x_{t-1}; \sqrt{\bar\alpha_{t-1}}x_0, (1-\bar\alpha_{t-1})I \right) \]</p>
+<p>因此：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) \propto \mathcal N \left( x_t; \sqrt{\alpha_t}x_{t-1}, \beta_t I \right) \mathcal N \left( x_{t-1}; \sqrt{\bar\alpha_{t-1}}x_0, (1-\bar\alpha_{t-1})I \right) \]</p>
+<p>令：</p>
+<p>\[ y=x_{t-1} \]</p>
+<hr>
+<h2 id="4-3-写成指数形式">4.3 写成指数形式</h2>
+<p>第一个高斯关于 \(y\) 的指数项为：</p>
+<p>\[ \exp \left( -\frac{1}{2\beta_t} \|x_t-\sqrt{\alpha_t}y\|^2 \right) \]</p>
+<p>第二个高斯的指数项为：</p>
+<p>\[ \exp \left( -\frac{1}{2(1-\bar\alpha_{t-1})} \|y-\sqrt{\bar\alpha_{t-1}}x_0\|^2 \right) \]</p>
+<p>相乘后指数相加：</p>
+<p>\[ q(y|x_t,x_0) \propto \exp \left( -\frac{1}{2\beta_t} \|x_t-\sqrt{\alpha_t}y\|^2 - \frac{1}{2(1-\bar\alpha_{t-1})} \|y-\sqrt{\bar\alpha_{t-1}}x_0\|^2 \right) \]</p>
+<hr>
+<h2 id="4-4-展开第一个平方项">4.4 展开第一个平方项</h2>
+<p>\[ \|x_t-\sqrt{\alpha_t}y\|^2 = (x_t-\sqrt{\alpha_t}y)^T(x_t-\sqrt{\alpha_t}y) \]</p>
+<p>展开：</p>
+<p>\[ = x_t^Tx_t - 2\sqrt{\alpha_t}x_t^Ty + \alpha_t y^Ty \]</p>
+<p>所以：</p>
+<p>\[ -\frac{1}{2\beta_t} \|x_t-\sqrt{\alpha_t}y\|^2 = -\frac{1}{2\beta_t}x_t^Tx_t + \frac{\sqrt{\alpha_t}}{\beta_t}x_t^Ty - \frac{\alpha_t}{2\beta_t}y^Ty \]</p>
+<p>去掉与 \(y\) 无关的常数项，保留：</p>
+<p>\[ \frac{\sqrt{\alpha_t}}{\beta_t}x_t^Ty - \frac{\alpha_t}{2\beta_t}y^Ty \]</p>
+<hr>
+<h2 id="4-5-展开第二个平方项">4.5 展开第二个平方项</h2>
+<p>\[ \|y-\sqrt{\bar\alpha_{t-1}}x_0\|^2 = y^Ty - 2\sqrt{\bar\alpha_{t-1}}x_0^Ty + \bar\alpha_{t-1}x_0^Tx_0 \]</p>
+<p>所以：</p>
+<p>\[ -\frac{1}{2(1-\bar\alpha_{t-1})} \|y-\sqrt{\bar\alpha_{t-1}}x_0\|^2 \]</p>
+<p>等于：</p>
+<p>\[ -\frac{1}{2(1-\bar\alpha_{t-1})}y^Ty + \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}x_0^Ty + C \]</p>
+<p>其中 \(C\) 为与 \(y\) 无关的常数。</p>
+<hr>
+<h2 id="4-6-合并二次项和一次项">4.6 合并二次项和一次项</h2>
+<p>合并得到：</p>
+<p>\[ \log q(y|x_t,x_0) = -\frac{1}{2} \left( \frac{\alpha_t}{\beta_t} + \frac{1}{1-\bar\alpha_{t-1}} \right)y^Ty \]</p>
+<p>\[ + \left( \frac{\sqrt{\alpha_t}}{\beta_t}x_t + \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}x_0 \right)^T y + C \]</p>
+<p>高斯标准对数形式为：</p>
+<p>\[ \log \mathcal N(y;\mu,\sigma^2I) = -\frac{1}{2\sigma^2}y^Ty + \frac{1}{\sigma^2}\mu^Ty + C \]</p>
+<p>对比可得：</p>
+<p>\[ \frac{1}{\tilde\beta_t} = \frac{\alpha_t}{\beta_t} + \frac{1}{1-\bar\alpha_{t-1}} \]</p>
+<p>以及：</p>
+<p>\[ \frac{1}{\tilde\beta_t}\tilde\mu_t = \frac{\sqrt{\alpha_t}}{\beta_t}x_t + \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}x_0 \]</p>
+<hr>
+<h1 id="5-推导后验方差-tilde-beta-t">5. 推导后验方差 \(\tilde\beta_t\)</h1>
+<p>从：</p>
+<p>\[ \frac{1}{\tilde\beta_t} = \frac{\alpha_t}{\beta_t} + \frac{1}{1-\bar\alpha_{t-1}} \]</p>
+<p>通分：</p>
+<p>\[ \frac{1}{\tilde\beta_t} = \frac{ \alpha_t(1-\bar\alpha_{t-1})+\beta_t }{ \beta_t(1-\bar\alpha_{t-1}) } \]</p>
+<p>因为：</p>
+<p>\[ \beta_t=1-\alpha_t \]</p>
+<p>所以分子：</p>
+<p>\[ \alpha_t(1-\bar\alpha_{t-1})+\beta_t \]</p>
+<p>等于：</p>
+<p>\[ \alpha_t-\alpha_t\bar\alpha_{t-1}+1-\alpha_t \]</p>
+<p>抵消 \(\alpha_t\)：</p>
+<p>\[ = 1-\alpha_t\bar\alpha_{t-1} \]</p>
+<p>又因为：</p>
+<p>\[ \alpha_t\bar\alpha_{t-1}=\bar\alpha_t \]</p>
+<p>所以：</p>
+<p>\[ = 1-\bar\alpha_t \]</p>
+<p>因此：</p>
+<p>\[ \frac{1}{\tilde\beta_t} = \frac{ 1-\bar\alpha_t }{ \beta_t(1-\bar\alpha_{t-1}) } \]</p>
+<p>取倒数：</p>
+<p>\[ \tilde\beta_t = \frac{ \beta_t(1-\bar\alpha_{t-1}) }{ 1-\bar\alpha_t } \]</p>
+<p>即：</p>
+<p>\[ \boxed{ \tilde\beta_t = \frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\beta_t } \]</p>
+<hr>
+<h1 id="6-推导后验均值-tilde-mu-t">6. 推导后验均值 \(\tilde\mu_t\)</h1>
+<p>从：</p>
+<p>\[ \frac{1}{\tilde\beta_t}\tilde\mu_t = \frac{\sqrt{\alpha_t}}{\beta_t}x_t + \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}x_0 \]</p>
+<p>两边乘以 \(\tilde\beta_t\)：</p>
+<p>\[ \tilde\mu_t = \tilde\beta_t \left( \frac{\sqrt{\alpha_t}}{\beta_t}x_t + \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}x_0 \right) \]</p>
+<p>代入：</p>
+<p>\[ \tilde\beta_t = \frac{\beta_t(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \]</p>
+<p>得到：</p>
+<p>\[ \tilde\mu_t = \frac{\beta_t(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \frac{\sqrt{\alpha_t}}{\beta_t}x_t + \frac{\beta_t(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}}x_0 \]</p>
+<p>分别化简。</p>
+<hr>
+<h2 id="6-1-x-t-的系数">6.1 \(x_t\) 的系数</h2>
+<p>\[ \frac{\beta_t(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \frac{\sqrt{\alpha_t}}{\beta_t} = \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \]</p>
+<hr>
+<h2 id="6-2-x-0-的系数">6.2 \(x_0\) 的系数</h2>
+<p>\[ \frac{\beta_t(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \frac{\sqrt{\bar\alpha_{t-1}}}{1-\bar\alpha_{t-1}} = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t} \]</p>
+<p>因此：</p>
+<p>\[ \boxed{ \tilde\mu_t(x_t,x_0) = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t}x_0 + \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}x_t } \]</p>
+<hr>
+<h1 id="7-将后验均值改写成噪声形式">7. 将后验均值改写成噪声形式</h1>
+<p>真实后验均值中含有 \(x_0\)：</p>
+<p>\[ \tilde\mu_t(x_t,x_0) = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t}x_0 + \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}x_t \]</p>
+<p>但生成时没有真实 \(x_0\)，因此需要用噪声 \(\epsilon\) 表示它。</p>
+<p>正向闭式公式：</p>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<p>反解：</p>
+<p>\[ x_t-\sqrt{1-\bar\alpha_t}\epsilon = \sqrt{\bar\alpha_t}x_0 \]</p>
+<p>所以：</p>
+<p>\[ x_0 = \frac{x_t-\sqrt{1-\bar\alpha_t}\epsilon}{\sqrt{\bar\alpha_t}} \]</p>
+<hr>
+<h2 id="7-1-代入后验均值">7.1 代入后验均值</h2>
+<p>令：</p>
+<p>\[ A= \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t} \]</p>
+<p>\[ B= \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \]</p>
+<p>则：</p>
+<p>\[ \tilde\mu_t=Ax_0+Bx_t \]</p>
+<p>代入 \(x_0\)：</p>
+<p>\[ \tilde\mu_t = A \frac{x_t-\sqrt{1-\bar\alpha_t}\epsilon}{\sqrt{\bar\alpha_t}} + Bx_t \]</p>
+<p>展开：</p>
+<p>\[ \tilde\mu_t = \frac{A}{\sqrt{\bar\alpha_t}}x_t - \frac{A\sqrt{1-\bar\alpha_t}}{\sqrt{\bar\alpha_t}}\epsilon + Bx_t \]</p>
+<p>合并：</p>
+<p>\[ \tilde\mu_t = \left( \frac{A}{\sqrt{\bar\alpha_t}}+B \right)x_t - \frac{A\sqrt{1-\bar\alpha_t}}{\sqrt{\bar\alpha_t}}\epsilon \]</p>
+<hr>
+<h2 id="7-2-化简-x-t-系数">7.2 化简 \(x_t\) 系数</h2>
+<p>先计算：</p>
+<p>\[ \frac{A}{\sqrt{\bar\alpha_t}} = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{(1-\bar\alpha_t)\sqrt{\bar\alpha_t}} \]</p>
+<p>因为：</p>
+<p>\[ \bar\alpha_t=\alpha_t\bar\alpha_{t-1} \]</p>
+<p>所以：</p>
+<p>\[ \sqrt{\bar\alpha_t} = \sqrt{\alpha_t}\sqrt{\bar\alpha_{t-1}} \]</p>
+<p>代入：</p>
+<p>\[ \frac{A}{\sqrt{\bar\alpha_t}} = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t} {(1-\bar\alpha_t)\sqrt{\alpha_t}\sqrt{\bar\alpha_{t-1}}} \]</p>
+<p>抵消：</p>
+<p>\[ = \frac{\beta_t}{\sqrt{\alpha_t}(1-\bar\alpha_t)} \]</p>
+<p>而：</p>
+<p>\[ B= \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t} \]</p>
+<p>将 \(B\) 写成相同分母：</p>
+<p>\[ B= \frac{\alpha_t(1-\bar\alpha_{t-1})} {\sqrt{\alpha_t}(1-\bar\alpha_t)} \]</p>
+<p>所以：</p>
+<p>\[ \frac{A}{\sqrt{\bar\alpha_t}}+B = \frac{ \beta_t+\alpha_t(1-\bar\alpha_{t-1}) } {\sqrt{\alpha_t}(1-\bar\alpha_t)} \]</p>
+<p>化简分子：</p>
+<p>\[ \beta_t+\alpha_t(1-\bar\alpha_{t-1}) = 1-\alpha_t+\alpha_t-\alpha_t\bar\alpha_{t-1} \]</p>
+<p>\[ = 1-\alpha_t\bar\alpha_{t-1} \]</p>
+<p>由于：</p>
+<p>\[ \alpha_t\bar\alpha_{t-1}=\bar\alpha_t \]</p>
+<p>所以：</p>
+<p>\[ = 1-\bar\alpha_t \]</p>
+<p>因此：</p>
+<p>\[ \frac{A}{\sqrt{\bar\alpha_t}}+B = \frac{1-\bar\alpha_t} {\sqrt{\alpha_t}(1-\bar\alpha_t)} = \frac{1}{\sqrt{\alpha_t}} \]</p>
+<hr>
+<h2 id="7-3-化简噪声系数">7.3 化简噪声系数</h2>
+<p>噪声系数为：</p>
+<p>\[ \frac{A\sqrt{1-\bar\alpha_t}}{\sqrt{\bar\alpha_t}} \]</p>
+<p>代入 \(A\)：</p>
+<p>\[ = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t} \cdot \frac{\sqrt{1-\bar\alpha_t}}{\sqrt{\bar\alpha_t}} \]</p>
+<p>合并：</p>
+<p>\[ = \frac{ \sqrt{\bar\alpha_{t-1}}\beta_t\sqrt{1-\bar\alpha_t} }{ (1-\bar\alpha_t)\sqrt{\bar\alpha_t} } \]</p>
+<p>由于：</p>
+<p>\[ \frac{\sqrt{1-\bar\alpha_t}}{1-\bar\alpha_t} = \frac{1}{\sqrt{1-\bar\alpha_t}} \]</p>
+<p>所以：</p>
+<p>\[ = \frac{ \sqrt{\bar\alpha_{t-1}}\beta_t }{ \sqrt{1-\bar\alpha_t}\sqrt{\bar\alpha_t} } \]</p>
+<p>再用：</p>
+<p>\[ \sqrt{\bar\alpha_t} = \sqrt{\alpha_t}\sqrt{\bar\alpha_{t-1}} \]</p>
+<p>抵消 \(\sqrt{\bar\alpha_{t-1}}\)：</p>
+<p>\[ = \frac{\beta_t} {\sqrt{\alpha_t}\sqrt{1-\bar\alpha_t}} \]</p>
+<p>因此：</p>
+<p>\[ \tilde\mu_t = \frac{1}{\sqrt{\alpha_t}}x_t - \frac{\beta_t} {\sqrt{\alpha_t}\sqrt{1-\bar\alpha_t}}\epsilon \]</p>
+<p>提取：</p>
+<p>\[ \frac{1}{\sqrt{\alpha_t}} \]</p>
+<p>得到：</p>
+<p>\[ \boxed{ \tilde\mu_t = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon \right) } \]</p>
+<p>这就是逆向均值的噪声形式。</p>
+<hr>
+<h1 id="8-用神经网络参数化反向均值">8. 用神经网络参数化反向均值</h1>
+<p>真实后验均值为：</p>
+<p>\[ \tilde\mu_t = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon \right) \]</p>
+<p>但生成时真实噪声 \(\epsilon\) 未知。</p>
+<p>DDPM 训练神经网络预测噪声：</p>
+<p>\[ \epsilon_\theta(x_t,t)\approx \epsilon \]</p>
+<p>于是定义模型反向均值：</p>
+<p>\[ \boxed{ \mu_\theta(x_t,t) = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon_\theta(x_t,t) \right) } \]</p>
+<p>模型反向分布定义为：</p>
+<p>\[ p_\theta(x_{t-1}|x_t) = \mathcal N \left( x_{t-1}; \mu_\theta(x_t,t), \sigma_t^2I \right) \]</p>
+<hr>
+<h1 id="9-反向采样公式">9. 反向采样公式</h1>
+<p>如果：</p>
+<p>\[ x\sim \mathcal N(\mu,\sigma^2I) \]</p>
+<p>则：</p>
+<p>\[ x=\mu+\sigma z \]</p>
+<p>其中：</p>
+<p>\[ z\sim\mathcal N(0,I) \]</p>
+<p>所以从：</p>
+<p>\[ p_\theta(x_{t-1}|x_t) = \mathcal N \left( x_{t-1}; \mu_\theta(x_t,t), \sigma_t^2I \right) \]</p>
+<p>采样得到：</p>
+<p>\[ x_{t-1} = \mu_\theta(x_t,t)+\sigma_tz \]</p>
+<p>代入 \(\mu_\theta\)：</p>
+<p>\[ \boxed{ x_{t-1} = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}} \epsilon_\theta(x_t,t) \right) + \sigma_t z } \]</p>
+<p>其中：</p>
+<p>\[ z\sim\mathcal N(0,I) \]</p>
+<p>这就是 DDPM 的逆向采样公式。</p>
+<hr>
+<h1 id="10-sigma-t-的选择">10. \(\sigma_t\) 的选择</h1>
+<p>理论上，真实后验方差为：</p>
+<p>\[ \tilde\beta_t = \frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\beta_t \]</p>
+<p>因此自然选择：</p>
+<p>\[ \sigma_t^2=\tilde\beta_t \]</p>
+<p>即：</p>
+<p>\[ \sigma_t = \sqrt{ \frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\beta_t } \]</p>
+<p>也有实现会选择：</p>
+<p>\[ \sigma_t^2=\beta_t \]</p>
+<p>但从真实高斯后验角度看，最直接的选择是：</p>
+<p>\[ \sigma_t^2=\tilde\beta_t \]</p>
+<p>最后一步 \(t=1\) 时，通常令：</p>
+<p>\[ z=0 \]</p>
+<p>因为最终输出 \(x_0\) 时不希望再引入随机噪声。</p>
+<hr>
+<h1 id="11-训练目标为什么是噪声-mse">11. 训练目标为什么是噪声 MSE？</h1>
+<p>DDPM 的概率目标是最大化数据似然：</p>
+<p>\[ \log p_\theta(x_0) \]</p>
+<p>直接优化困难，因此使用变分下界 ELBO。</p>
+<p>ELBO 展开后，核心项包括：</p>
+<p>\[ D_{\mathrm{KL}} \left( q(x_{t-1}|x_t,x_0) \| p_\theta(x_{t-1}|x_t) \right) \]</p>
+<p>也就是让模型反向分布：</p>
+<p>\[ p_\theta(x_{t-1}|x_t) \]</p>
+<p>逼近真实后验：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) \]</p>
+<p>真实后验：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) = \mathcal N \left( x_{t-1}; \tilde\mu_t, \tilde\beta_t I \right) \]</p>
+<p>模型后验：</p>
+<p>\[ p_\theta(x_{t-1}|x_t) = \mathcal N \left( x_{t-1}; \mu_\theta, \sigma_t^2I \right) \]</p>
+<p>两个高斯的 KL 散度中，如果方差固定，与参数 \(\theta\) 相关的主要是均值差：</p>
+<p>\[ \|\tilde\mu_t-\mu_\theta\|^2 \]</p>
+<p>而：</p>
+<p>\[ \tilde\mu_t = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon \right) \]</p>
+<p>\[ \mu_\theta = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon_\theta \right) \]</p>
+<p>两者相减：</p>
+<p>\[ \tilde\mu_t-\mu_\theta = \frac{1}{\sqrt{\alpha_t}} \left[ x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon - x_t + \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon_\theta \right] \]</p>
+<p>抵消 \(x_t\)：</p>
+<p>\[ = \frac{\beta_t}{\sqrt{\alpha_t}\sqrt{1-\bar\alpha_t}} (\epsilon_\theta-\epsilon) \]</p>
+<p>取平方范数：</p>
+<p>\[ \|\tilde\mu_t-\mu_\theta\|^2 = \frac{\beta_t^2} {\alpha_t(1-\bar\alpha_t)} \|\epsilon_\theta-\epsilon\|^2 \]</p>
+<p>因此，优化均值误差等价于优化噪声预测误差。</p>
+<p>原始 DDPM 使用简化训练目标：</p>
+<p>\[ \boxed{ L_{\text{simple}} = \mathbb E_{t,x_0,\epsilon} \left[ \|\epsilon-\epsilon_\theta(x_t,t)\|^2 \right] } \]</p>
+<p>其中：</p>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<hr>
+<h1 id="12-训练算法伪代码">12. 训练算法伪代码</h1>
+<p>训练时：</p>
+<ol>
+<li>采样真实数据：</li>
+</ol>
+<p>\[ x_0\sim q_{\text{data}}(x_0) \]</p>
+<ol>
+<li>采样时间步：</li>
+</ol>
+<p>\[ t\sim \mathrm{Uniform}\{1,\dots,T\} \]</p>
+<ol>
+<li>采样噪声：</li>
+</ol>
+<p>\[ \epsilon\sim\mathcal N(0,I) \]</p>
+<ol>
+<li>构造带噪样本：</li>
+</ol>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<ol>
+<li>训练网络预测噪声：</li>
+</ol>
+<p>\[ \epsilon_\theta(x_t,t)\approx \epsilon \]</p>
+<ol>
+<li>最小化：</li>
+</ol>
+<p>\[ \|\epsilon-\epsilon_\theta(x_t,t)\|^2 \]</p>
+<p>伪代码：</p>
+<pre><code class="language-python">
+while training:
+    x0 = sample_data()
+    t = random_integer(1, T)
+    eps = normal_noise_like(x0)
+
+    xt = sqrt(alpha_bar[t]) * x0 + sqrt(1 - alpha_bar[t]) * eps
+
+    eps_pred = model(xt, t)
+
+    loss = mse(eps_pred, eps)
+
+    update(model, loss)
+</code></pre>
+<hr>
+<h1 id="13-采样算法伪代码">13. 采样算法伪代码</h1>
+<p>生成时从纯噪声开始：</p>
+<p>\[ x_T\sim\mathcal N(0,I) \]</p>
+<p>然后从 \(T\) 到 \(1\) 逐步反向采样：</p>
+<pre><code class="language-python">
+x = normal_noise(shape)  # x_T
+
+for t in reversed(range(1, T + 1)):
+    eps_pred = model(x, t)
+
+    mean = (1 / sqrt(alpha[t])) * (
+        x - beta[t] / sqrt(1 - alpha_bar[t]) * eps_pred
+    )
+
+    if t &gt; 1:
+        z = normal_noise_like(x)
+        x = mean + sigma[t] * z
+    else:
+        x = mean
+
+return x
+</code></pre>
+<p>数学形式：</p>
+<p>\[ x_{t-1} = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}} \epsilon_\theta(x_t,t) \right) + \sigma_t z \]</p>
+<hr>
+<h1 id="14-正向与逆向的完整逻辑链">14. 正向与逆向的完整逻辑链</h1>
+<h2 id="14-1-正向链条">14.1 正向链条</h2>
+<p>定义一步加噪：</p>
+<p>\[ q(x_t|x_{t-1}) = \mathcal N \left( \sqrt{\alpha_t}x_{t-1}, \beta_t I \right) \]</p>
+<p>得到采样形式：</p>
+<p>\[ x_t = \sqrt{\alpha_t}x_{t-1} + \sqrt{\beta_t}\epsilon_t \]</p>
+<p>递推合并噪声：</p>
+<p>\[ x_t = \sqrt{\bar\alpha_t}x_0 + \sqrt{1-\bar\alpha_t}\epsilon \]</p>
+<p>因此：</p>
+<p>\[ q(x_t|x_0) = \mathcal N \left( \sqrt{\bar\alpha_t}x_0, (1-\bar\alpha_t)I \right) \]</p>
+<hr>
+<h2 id="14-2-逆向链条">14.2 逆向链条</h2>
+<p>贝叶斯公式：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) \propto q(x_t|x_{t-1})q(x_{t-1}|x_0) \]</p>
+<p>两个高斯相乘：</p>
+<p>\[ q(x_{t-1}|x_t,x_0) = \mathcal N \left( \tilde\mu_t, \tilde\beta_t I \right) \]</p>
+<p>其中：</p>
+<p>\[ \tilde\beta_t = \frac{1-\bar\alpha_{t-1}}{1-\bar\alpha_t}\beta_t \]</p>
+<p>\[ \tilde\mu_t = \frac{\sqrt{\bar\alpha_{t-1}}\beta_t}{1-\bar\alpha_t}x_0 + \frac{\sqrt{\alpha_t}(1-\bar\alpha_{t-1})}{1-\bar\alpha_t}x_t \]</p>
+<p>用正向闭式公式反解：</p>
+<p>\[ x_0 = \frac{x_t-\sqrt{1-\bar\alpha_t}\epsilon}{\sqrt{\bar\alpha_t}} \]</p>
+<p>代入后验均值：</p>
+<p>\[ \tilde\mu_t = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon \right) \]</p>
+<p>用神经网络预测噪声：</p>
+<p>\[ \epsilon_\theta(x_t,t)\approx \epsilon \]</p>
+<p>定义：</p>
+<p>\[ \mu_\theta(x_t,t) = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon_\theta(x_t,t) \right) \]</p>
+<p>最后从：</p>
+<p>\[ p_\theta(x_{t-1}|x_t) = \mathcal N \left( \mu_\theta, \sigma_t^2I \right) \]</p>
+<p>采样：</p>
+<p>\[ x_{t-1} = \mu_\theta+\sigma_tz \]</p>
+<p>得到：</p>
+<p>\[ x_{t-1} = \frac{1}{\sqrt{\alpha_t}} \left( x_t - \frac{\beta_t}{\sqrt{1-\bar\alpha_t}}\epsilon_\theta(x_t,t) \right) + \sigma_tz \]</p>
+<hr>
+<h1 id="15-核心总结">15. 核心总结</h1>
+<p>DDPM 的推导核心是：</p>
+<p>\[ \boxed{ \text{高斯分布} + \text{马尔可夫链} + \text{贝叶斯公式} + \text{神经网络噪声预测} } \]</p>
+<p>更具体地说：</p>
+<ol>
+<li><strong>正向过程</strong>被人为设计成线性高斯马尔可夫链；</li>
+<li>因为是高斯，\(q(x_t|x_0)\) 可以闭式推导；</li>
+<li>因为是马尔可夫链，真实后验 \(q(x_{t-1}|x_t,x_0)\) 可以用贝叶斯公式化简；</li>
+<li>因为两个高斯相乘仍是高斯，后验均值和方差有解析解；</li>
+<li>后验均值可以写成“从 \(x_t\) 中减去噪声”的形式；</li>
+<li>生成时真实噪声未知，因此用网络 \(\epsilon_\theta(x_t,t)\) 预测；</li>
+<li>最终采样就是从模型反向高斯分布中采样。</li>
+</ol>
+<p>一句话：</p>
+<p>\[ \boxed{ \text{DDPM 正向把数据变成高斯噪声，反向学习真实高斯后验的均值，从噪声一步步采样回数据。} } \]</p>
+    </article>
+  </main>
+</body>
+</html>
