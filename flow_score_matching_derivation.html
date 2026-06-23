@@ -1,0 +1,580 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Flow Matching 与 Score Matching 推导总结</title>
+  <script>
+    window.MathJax = {
+      tex: {
+        inlineMath: [['$', '$'], ['\\(', '\\)']],
+        displayMath: [['$$', '$$'], ['\\[', '\\]']],
+        processEscapes: true,
+        tags: 'ams'
+      },
+      svg: { fontCache: 'global' }
+    };
+  </script>
+  <script defer src="https://cdn.jsdelivr.net/npm/mathjax@3/es5/tex-svg.js"></script>
+  <style>
+    :root {
+      --bg: #f7f7f9;
+      --paper: #ffffff;
+      --text: #202124;
+      --muted: #5f6368;
+      --border: #dadce0;
+      --accent: #8a1f1f;
+      --accent-soft: #fff4f4;
+      --code-bg: #f1f3f4;
+    }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", Arial, sans-serif;
+      line-height: 1.72;
+    }
+    main {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 40px 22px 80px;
+    }
+    article {
+      background: var(--paper);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 42px 48px;
+      box-shadow: 0 6px 24px rgba(60, 64, 67, 0.08);
+    }
+    h1, h2, h3 { line-height: 1.25; }
+    h1 {
+      font-size: 2.1rem;
+      margin: 0 0 12px;
+      letter-spacing: -0.02em;
+    }
+    h2 {
+      margin-top: 42px;
+      padding-top: 18px;
+      border-top: 1px solid var(--border);
+      font-size: 1.45rem;
+    }
+    h3 {
+      margin-top: 28px;
+      font-size: 1.12rem;
+      color: #2b2b2b;
+    }
+    p { margin: 12px 0; }
+    .subtitle {
+      color: var(--muted);
+      margin-bottom: 26px;
+      font-size: 1.02rem;
+    }
+    .box {
+      background: var(--accent-soft);
+      border-left: 5px solid var(--accent);
+      padding: 14px 18px;
+      margin: 20px 0;
+      border-radius: 8px;
+    }
+    .note {
+      background: #f8fafd;
+      border: 1px solid #dfe7f3;
+      padding: 14px 18px;
+      margin: 20px 0;
+      border-radius: 8px;
+    }
+    table {
+      border-collapse: collapse;
+      width: 100%;
+      margin: 18px 0;
+      font-size: 0.96rem;
+    }
+    th, td {
+      border: 1px solid var(--border);
+      padding: 10px 12px;
+      vertical-align: top;
+    }
+    th {
+      background: #f1f3f4;
+      text-align: left;
+    }
+    code {
+      background: var(--code-bg);
+      padding: 2px 5px;
+      border-radius: 4px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    .toc {
+      background: #fafafa;
+      border: 1px solid var(--border);
+      padding: 18px 22px;
+      border-radius: 10px;
+      margin: 24px 0 10px;
+    }
+    .toc a { color: var(--accent); text-decoration: none; }
+    .toc a:hover { text-decoration: underline; }
+    .formula-card {
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 12px 16px;
+      margin: 14px 0;
+      background: #fff;
+      overflow-x: auto;
+    }
+    .small { color: var(--muted); font-size: 0.92rem; }
+    @media print {
+      body { background: white; }
+      main { padding: 0; max-width: none; }
+      article { box-shadow: none; border: none; border-radius: 0; }
+    }
+  </style>
+</head>
+<body>
+<main>
+<article>
+  <h1>Flow Matching 与 Score Matching：公式推导总结</h1>
+  <p class="subtitle">基于课件 Lecture 03: <em>Score Matching and Guidance</em> 的主线整理。本文聚焦 probability path、vector field、score function、denoising score matching，以及 ODE/SDE/Fokker–Planck 之间的转换。</p>
+
+  <div class="toc">
+    <strong>目录</strong>
+    <ol>
+      <li><a href="#notation">统一记号</a></li>
+      <li><a href="#cond-path">Conditional probability path</a></li>
+      <li><a href="#cond-vf">Conditional vector field 推导</a></li>
+      <li><a href="#marginal">Marginal path 与 marginal vector field</a></li>
+      <li><a href="#fm-loss">Flow Matching loss 为什么学到 marginal vector field</a></li>
+      <li><a href="#score">Score function 与 Gaussian score 推导</a></li>
+      <li><a href="#sm-loss">Score Matching 与 Denoising Score Matching</a></li>
+      <li><a href="#equiv">Score 与 Flow 的等价转换</a></li>
+      <li><a href="#sde">SDE、Fokker–Planck 与 score correction</a></li>
+      <li><a href="#summary-table">总公式表</a></li>
+    </ol>
+  </div>
+
+  <section id="notation">
+    <h2>1. 统一记号</h2>
+    <p>数据点记为：</p>
+    <div class="formula-card">$$z \sim p_{\mathrm{data}}.$$</div>
+    <p>初始噪声分布记为：</p>
+    <div class="formula-card">$$p_{\mathrm{init}}.$$</div>
+    <p>我们构造一条从噪声分布到数据分布的 probability path：</p>
+    <div class="formula-card">$$p_t,\qquad t\in[0,1],$$</div>
+    <p>满足：</p>
+    <div class="formula-card">$$p_0=p_{\mathrm{init}},\qquad p_1=p_{\mathrm{data}}.$$</div>
+    <div class="box">
+      <strong>时间方向：</strong>这里采用课件中的 flow convention：$t=0$ 是 noise，$t=1$ 是 data。
+    </div>
+  </section>
+
+  <section id="cond-path">
+    <h2>2. Conditional probability path</h2>
+    <p>给定一个固定数据点 $z$，定义 conditional probability path：</p>
+    <div class="formula-card">$$p_t(x|z).$$</div>
+    <p>课件重点使用 Gaussian path：</p>
+    <div class="formula-card">$$p_t(x|z)=\mathcal N(\alpha_t z,\beta_t^2 I_d).$$</div>
+    <p>等价的重参数化形式是：</p>
+    <div class="formula-card">$$x_t=\alpha_t z+\beta_t\epsilon,\qquad \epsilon\sim\mathcal N(0,I_d).$$</div>
+    <p>通常选择：</p>
+    <div class="formula-card">
+      $$\alpha_0=0,\quad \beta_0=1,\qquad \alpha_1=1,\quad \beta_1=0.$$
+    </div>
+    <p>因此：</p>
+    <ul>
+      <li>$t=0$：$x_0=\epsilon$，是纯噪声；</li>
+      <li>$t=1$：$x_1=z$，回到数据点。</li>
+    </ul>
+  </section>
+
+  <section id="cond-vf">
+    <h2>3. Conditional vector field 推导</h2>
+    <p>Flow Matching 需要一个速度场：</p>
+    <div class="formula-card">$$u_t^{\mathrm{target}}(x|z),$$</div>
+    <p>使得 ODE：</p>
+    <div class="formula-card">$$\frac{dX_t}{dt}=u_t^{\mathrm{target}}(X_t|z)$$</div>
+    <p>的边缘分布沿着 $p_t(\cdot|z)$ 走。</p>
+
+    <h3>3.1 从重参数化开始</h3>
+    <div class="formula-card">$$x_t=\alpha_tz+\beta_t\epsilon.$$</div>
+    <p>对时间 $t$ 求导：</p>
+    <div class="formula-card">$$\dot x_t=\dot\alpha_t z+\dot\beta_t\epsilon.$$</div>
+    <p>但是 vector field 应该写成 $x_t$ 与 $z$ 的函数，而不是显式依赖 $\epsilon$。由：</p>
+    <div class="formula-card">$$x_t=\alpha_tz+\beta_t\epsilon$$</div>
+    <p>得到：</p>
+    <div class="formula-card">$$\epsilon=\frac{x_t-\alpha_tz}{\beta_t}.$$</div>
+    <p>代回：</p>
+    <div class="formula-card">
+      $$\dot x_t=\dot\alpha_t z+\dot\beta_t\frac{x_t-\alpha_t z}{\beta_t}.$$
+    </div>
+    <p>展开：</p>
+    <div class="formula-card">
+      $$\dot x_t=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)z+\frac{\dot\beta_t}{\beta_t}x_t.$$
+    </div>
+    <p>因此 conditional vector field 为：</p>
+    <div class="formula-card">
+      $$\boxed{u_t^{\mathrm{target}}(x|z)=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)z+\frac{\dot\beta_t}{\beta_t}x.}$$
+    </div>
+  </section>
+
+  <section id="marginal">
+    <h2>4. Marginal path 与 marginal vector field</h2>
+    <h3>4.1 Marginal probability path</h3>
+    <p>生成时我们不是固定某一个 $z$，而是 $z\sim p_{\mathrm{data}}$。所以 marginal path 是对所有数据点混合：</p>
+    <div class="formula-card">
+      $$\boxed{p_t(x)=\int p_t(x|z)p_{\mathrm{data}}(z)\,dz.}$$
+    </div>
+
+    <h3>4.2 Marginal vector field</h3>
+    <p>生成时只知道当前点 $x$，不知道它来自哪个 $z$。因此 marginal vector field 是 conditional vector field 的后验平均：</p>
+    <div class="formula-card">
+      $$u_t^{\mathrm{target}}(x)=\mathbb E\left[u_t^{\mathrm{target}}(x|Z)\mid X_t=x\right].$$
+    </div>
+    <p>由 Bayes 公式：</p>
+    <div class="formula-card">
+      $$p_t(z|x)=\frac{p_t(x|z)p_{\mathrm{data}}(z)}{p_t(x)}.$$
+    </div>
+    <p>所以：</p>
+    <div class="formula-card">
+      $$\boxed{u_t^{\mathrm{target}}(x)=\int u_t^{\mathrm{target}}(x|z)\frac{p_t(x|z)p_{\mathrm{data}}(z)}{p_t(x)}\,dz.}$$
+    </div>
+  </section>
+
+  <section id="fm-loss">
+    <h2>5. Flow Matching loss 为什么学到 marginal vector field</h2>
+    <p>Flow Matching 训练网络：</p>
+    <div class="formula-card">$$u_t^\theta(x)$$</div>
+    <p>拟合 conditional target：</p>
+    <div class="formula-card">
+      $$\mathcal L_{\mathrm{FM}}(\theta)=\mathbb E_{z,t,x}\left[\left\|u_t^\theta(x)-u_t^{\mathrm{target}}(x|z)\right\|^2\right],$$
+    </div>
+    <p>其中：</p>
+    <div class="formula-card">
+      $$z\sim p_{\mathrm{data}},\qquad t\sim\mathrm{Unif}[0,1],\qquad x\sim p_t(\cdot|z).$$
+    </div>
+    <p>固定 $t,x$，平方损失的最优预测是条件期望：</p>
+    <div class="formula-card">
+      $$\arg\min_a\mathbb E\left[\|a-Y\|^2\mid X=x\right]=\mathbb E[Y\mid X=x].$$
+    </div>
+    <p>令 $Y=u_t^{\mathrm{target}}(x|Z)$，得到：</p>
+    <div class="formula-card">
+      $$u_t^\theta(x)=\mathbb E\left[u_t^{\mathrm{target}}(x|Z)\mid X_t=x\right]=u_t^{\mathrm{target}}(x).$$
+    </div>
+    <div class="box">
+      <strong>核心：</strong>虽然训练目标用的是 conditional vector field，但最优网络学到的是 marginal vector field。
+    </div>
+  </section>
+
+  <section id="score">
+    <h2>6. Score function 与 Gaussian score 推导</h2>
+    <h3>6.1 Score function 定义</h3>
+    <p>score 是 log-density 对输入的梯度：</p>
+    <div class="formula-card">
+      $$\boxed{s_t(x)=\nabla_x\log p_t(x).}$$
+    </div>
+    <p>直觉：score 指向概率密度上升最快的方向。</p>
+
+    <h3>6.2 Gaussian conditional score</h3>
+    <p>给定：</p>
+    <div class="formula-card">
+      $$p_t(x|z)=\mathcal N(\alpha_tz,\beta_t^2I_d).$$
+    </div>
+    <p>写出密度：</p>
+    <div class="formula-card">
+      $$p_t(x|z)=\frac{1}{(2\pi)^{d/2}\beta_t^d}\exp\left(-\frac{1}{2\beta_t^2}\|x-\alpha_tz\|^2\right).$$
+    </div>
+    <p>取 log：</p>
+    <div class="formula-card">
+      $$\log p_t(x|z)=-\frac d2\log(2\pi)-d\log\beta_t-\frac{1}{2\beta_t^2}\|x-\alpha_tz\|^2.$$
+    </div>
+    <p>对 $x$ 求梯度，只有最后一项依赖 $x$：</p>
+    <div class="formula-card">
+      $$\nabla_x\log p_t(x|z)=-\frac{x-\alpha_tz}{\beta_t^2}.$$
+    </div>
+    <p>即：</p>
+    <div class="formula-card">
+      $$\boxed{\nabla_x\log p_t(x|z)=\frac{\alpha_t}{\beta_t^2}z-\frac{1}{\beta_t^2}x.}$$
+    </div>
+
+    <h3>6.3 Marginal score</h3>
+    <p>从：</p>
+    <div class="formula-card">$$p_t(x)=\int p_t(x|z)p_{\mathrm{data}}(z)\,dz$$</div>
+    <p>出发：</p>
+    <div class="formula-card">
+      $$\nabla p_t(x)=\int \nabla_x p_t(x|z)p_{\mathrm{data}}(z)\,dz.$$
+    </div>
+    <p>利用：</p>
+    <div class="formula-card">
+      $$\nabla_x p_t(x|z)=p_t(x|z)\nabla_x\log p_t(x|z),$$
+    </div>
+    <p>得到：</p>
+    <div class="formula-card">
+      $$\boxed{\nabla\log p_t(x)=\int \nabla_x\log p_t(x|z)\frac{p_t(x|z)p_{\mathrm{data}}(z)}{p_t(x)}\,dz.}$$
+    </div>
+    <p>也就是：</p>
+    <div class="formula-card">
+      $$\boxed{\nabla\log p_t(x)=\mathbb E\left[\nabla_x\log p_t(x|Z)\mid X_t=x\right].}$$
+    </div>
+  </section>
+
+  <section id="sm-loss">
+    <h2>7. Score Matching 与 Denoising Score Matching</h2>
+    <h3>7.1 Score Matching loss</h3>
+    <p>训练 score network：</p>
+    <div class="formula-card">$$s_t^\theta(x)\approx \nabla\log p_t(x).$$</div>
+    <p>由于 conditional score 容易计算，可以用：</p>
+    <div class="formula-card">
+      $$\mathcal L_{\mathrm{SM}}(\theta)=\mathbb E_{z,t,x}\left[\left\|s_t^\theta(x)-\nabla_x\log p_t(x|z)\right\|^2\right].$$
+    </div>
+    <p>同样由平方损失的条件期望性质，最优解是：</p>
+    <div class="formula-card">
+      $$s_t^\theta(x)=\mathbb E\left[\nabla_x\log p_t(x|Z)\mid X_t=x\right]=\nabla\log p_t(x).$$
+    </div>
+
+    <h3>7.2 Denoising Score Matching</h3>
+    <p>由：</p>
+    <div class="formula-card">$$x_t=\alpha_tz+\beta_t\epsilon$$</div>
+    <p>可得：</p>
+    <div class="formula-card">$$x_t-\alpha_tz=\beta_t\epsilon.$$</div>
+    <p>代入 conditional score：</p>
+    <div class="formula-card">
+      $$\nabla\log p_t(x_t|z)=-\frac{x_t-\alpha_tz}{\beta_t^2}=-\frac{\epsilon}{\beta_t}.$$
+    </div>
+    <p>所以 denoising score matching loss 为：</p>
+    <div class="formula-card">
+      $$\boxed{\mathcal L_{\mathrm{DSM}}(\theta)=\mathbb E_{t,z,\epsilon}\left[\left\|s_t^\theta(\alpha_tz+\beta_t\epsilon)+\frac{\epsilon}{\beta_t}\right\|^2\right].}$$
+    </div>
+    <div class="note">
+      <strong>直觉：</strong>模型看到被噪声污染的 $x_t$，需要预测把它拉回数据流形方向的 score；等价地，它在学习污染数据的噪声 $\epsilon$。
+    </div>
+
+    <h3>7.3 Noise prediction 形式</h3>
+    <p>若网络输出噪声预测：</p>
+    <div class="formula-card">$$\epsilon_t^\theta(x_t)\approx \epsilon,$$</div>
+    <p>用：</p>
+    <div class="formula-card">$$s_t^\theta(x_t)=-\frac{1}{\beta_t}\epsilon_t^\theta(x_t),$$</div>
+    <p>则：</p>
+    <div class="formula-card">
+      $$\left\|s_t^\theta(x_t)+\frac{\epsilon}{\beta_t}\right\|^2=\frac{1}{\beta_t^2}\left\|\epsilon_t^\theta(x_t)-\epsilon\right\|^2.$$
+    </div>
+    <p>因此常见形式为：</p>
+    <div class="formula-card">
+      $$\boxed{\mathcal L_\epsilon(\theta)=\mathbb E\left[w(t)\left\|\epsilon_t^\theta(x_t)-\epsilon\right\|^2\right].}$$
+    </div>
+  </section>
+
+  <section id="equiv">
+    <h2>8. Score 与 Flow 的等价转换</h2>
+    <p>课件中说 score 和 flow 在 Gaussian probability path 下等价，准确意思是：</p>
+    <div class="box">
+      <strong>不是</strong> $u_t(x)=\nabla\log p_t(x)$；<br />
+      <strong>而是</strong> $u_t(x)$ 可以由 score 经过 path-dependent 的系数转换得到。
+    </div>
+
+    <h3>8.1 从 conditional score 解出 $z$</h3>
+    <p>Conditional score：</p>
+    <div class="formula-card">
+      $$s_t(x|z)=\nabla\log p_t(x|z)=\frac{\alpha_t}{\beta_t^2}z-\frac{1}{\beta_t^2}x.$$
+    </div>
+    <p>两边乘以 $\beta_t^2$：</p>
+    <div class="formula-card">
+      $$\beta_t^2s_t=\alpha_tz-x.$$
+    </div>
+    <p>所以：</p>
+    <div class="formula-card">
+      $$z=\frac{\beta_t^2}{\alpha_t}s_t+\frac{1}{\alpha_t}x.$$
+    </div>
+
+    <h3>8.2 代入 conditional vector field</h3>
+    <p>Conditional vector field：</p>
+    <div class="formula-card">
+      $$u_t(x|z)=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)z+\frac{\dot\beta_t}{\beta_t}x.$$
+    </div>
+    <p>代入 $z$：</p>
+    <div class="formula-card">
+      $$u_t(x|z)=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)\left(\frac{\beta_t^2}{\alpha_t}s_t+\frac{1}{\alpha_t}x\right)+\frac{\dot\beta_t}{\beta_t}x.$$
+    </div>
+    <p>score 项系数：</p>
+    <div class="formula-card">
+      $$a_t=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)\frac{\beta_t^2}{\alpha_t}=\frac{\beta_t^2\dot\alpha_t}{\alpha_t}-\dot\beta_t\beta_t.$$
+    </div>
+    <p>$x$ 项系数：</p>
+    <div class="formula-card">
+      $$b_t=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)\frac{1}{\alpha_t}+\frac{\dot\beta_t}{\beta_t}=\frac{\dot\alpha_t}{\alpha_t}.$$
+    </div>
+    <p>所以：</p>
+    <div class="formula-card">
+      $$\boxed{u_t(x|z)=a_t\nabla\log p_t(x|z)+b_tx,}$$
+      $$\boxed{a_t=\frac{\beta_t^2\dot\alpha_t}{\alpha_t}-\dot\beta_t\beta_t,\qquad b_t=\frac{\dot\alpha_t}{\alpha_t}.}$$
+    </div>
+
+    <h3>8.3 Marginal 版本</h3>
+    <p>对后验 $p_t(z|x)$ 取条件期望：</p>
+    <div class="formula-card">
+      $$u_t(x)=\mathbb E[u_t(x|Z)\mid X_t=x].$$
+    </div>
+    <p>因此：</p>
+    <div class="formula-card">
+      $$u_t(x)=a_t\mathbb E[\nabla\log p_t(x|Z)\mid X_t=x]+b_tx.$$
+    </div>
+    <p>利用 marginal score 公式：</p>
+    <div class="formula-card">
+      $$\mathbb E[\nabla\log p_t(x|Z)\mid X_t=x]=\nabla\log p_t(x),$$
+    </div>
+    <p>得到最终转换公式：</p>
+    <div class="formula-card">
+      $$\boxed{u_t(x)=a_t\nabla\log p_t(x)+b_tx.}$$
+    </div>
+  </section>
+
+  <section id="sde">
+    <h2>9. SDE、Fokker–Planck 与 score correction</h2>
+    <h3>9.1 Fokker–Planck 方程</h3>
+    <p>给定 SDE：</p>
+    <div class="formula-card">
+      $$dX_t=v_t(X_t)dt+\sigma_t dW_t,$$
+    </div>
+    <p>其 marginal density $p_t(x)$ 满足：</p>
+    <div class="formula-card">
+      $$\boxed{\partial_t p_t(x)=-\operatorname{div}(p_tv_t)(x)+\frac{\sigma_t^2}{2}\Delta p_t(x).}$$
+    </div>
+    <p>其中：</p>
+    <ul>
+      <li>$-\operatorname{div}(p_tv_t)$：drift 搬运概率质量；</li>
+      <li>$\frac{\sigma_t^2}{2}\Delta p_t$：Brownian noise 导致热扩散。</li>
+    </ul>
+
+    <h3>9.2 ODE 到 SDE extension</h3>
+    <p>假设原始 ODE：</p>
+    <div class="formula-card">$$dX_t=u_t(X_t)dt$$</div>
+    <p>对应：</p>
+    <div class="formula-card">$$\partial_t p_t=-\operatorname{div}(p_tu_t).$$</div>
+    <p>现在加入随机项：</p>
+    <div class="formula-card">$$dX_t=v_t(X_t)dt+\sigma_t dW_t.$$</div>
+    <p>希望它仍然产生同一个 marginal path $p_t$。令：</p>
+    <div class="formula-card">
+      $$\boxed{v_t(x)=u_t(x)+\frac{\sigma_t^2}{2}\nabla\log p_t(x).}$$
+    </div>
+    <p>代入 Fokker–Planck：</p>
+    <div class="formula-card">
+      $$\partial_t p_t=-\operatorname{div}\left(p_tu_t+p_t\frac{\sigma_t^2}{2}\nabla\log p_t\right)+\frac{\sigma_t^2}{2}\Delta p_t.$$
+    </div>
+    <p>利用：</p>
+    <div class="formula-card">
+      $$p_t\nabla\log p_t=\nabla p_t,$$
+      $$\operatorname{div}(p_t\nabla\log p_t)=\Delta p_t,$$
+    </div>
+    <p>得到：</p>
+    <div class="formula-card">
+      $$\partial_t p_t=-\operatorname{div}(p_tu_t)-\frac{\sigma_t^2}{2}\Delta p_t+\frac{\sigma_t^2}{2}\Delta p_t=-\operatorname{div}(p_tu_t).$$
+    </div>
+    <p>所以：</p>
+    <div class="formula-card">
+      $$\boxed{dX_t=\left[u_t(X_t)+\frac{\sigma_t^2}{2}\nabla\log p_t(X_t)\right]dt+\sigma_t dW_t}$$
+    </div>
+    <p>与原 ODE 有相同的 marginal path。</p>
+
+    <h3>9.3 SDE 到 probability flow ODE</h3>
+    <p>若已有 SDE：</p>
+    <div class="formula-card">$$dX_t=f_t(X_t)dt+g_t dW_t,$$</div>
+    <p>其 Fokker–Planck 是：</p>
+    <div class="formula-card">$$\partial_t p_t=-\operatorname{div}(p_tf_t)+\frac{g_t^2}{2}\Delta p_t.$$</div>
+    <p>寻找一个 ODE：</p>
+    <div class="formula-card">$$dX_t=\tilde u_t(X_t)dt$$</div>
+    <p>使其拥有同样的 marginal path。令：</p>
+    <div class="formula-card">
+      $$\boxed{\tilde u_t(x)=f_t(x)-\frac{g_t^2}{2}\nabla\log p_t(x).}$$
+    </div>
+    <p>则：</p>
+    <div class="formula-card">
+      $$-\operatorname{div}(p_t\tilde u_t)=-\operatorname{div}(p_tf_t)+\frac{g_t^2}{2}\operatorname{div}(p_t\nabla\log p_t)=-\operatorname{div}(p_tf_t)+\frac{g_t^2}{2}\Delta p_t.$$
+    </div>
+    <p>这与 SDE 的 Fokker–Planck 完全一致。</p>
+  </section>
+
+  <section id="summary-table">
+    <h2>10. 总公式表</h2>
+    <table>
+      <thead>
+        <tr><th>概念</th><th>公式</th><th>说明</th></tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>Gaussian conditional path</td>
+          <td>$$p_t(x|z)=\mathcal N(\alpha_tz,\beta_t^2I_d)$$</td>
+          <td>从噪声插值到数据点 $z$。</td>
+        </tr>
+        <tr>
+          <td>Reparameterization</td>
+          <td>$$x_t=\alpha_tz+\beta_t\epsilon$$</td>
+          <td>$\epsilon\sim\mathcal N(0,I_d)$。</td>
+        </tr>
+        <tr>
+          <td>Conditional vector field</td>
+          <td>$$u_t(x|z)=\left(\dot\alpha_t-\frac{\dot\beta_t}{\beta_t}\alpha_t\right)z+\frac{\dot\beta_t}{\beta_t}x$$</td>
+          <td>由 $x_t$ 对 $t$ 求导得到。</td>
+        </tr>
+        <tr>
+          <td>Marginal path</td>
+          <td>$$p_t(x)=\int p_t(x|z)p_{\mathrm{data}}(z)dz$$</td>
+          <td>对所有数据点混合。</td>
+        </tr>
+        <tr>
+          <td>Marginal vector field</td>
+          <td>$$u_t(x)=\int u_t(x|z)\frac{p_t(x|z)p_{\mathrm{data}}(z)}{p_t(x)}dz$$</td>
+          <td>conditional vector field 的后验平均。</td>
+        </tr>
+        <tr>
+          <td>Conditional score</td>
+          <td>$$\nabla\log p_t(x|z)=-\frac{x-\alpha_tz}{\beta_t^2}$$</td>
+          <td>Gaussian log-density 求梯度。</td>
+        </tr>
+        <tr>
+          <td>Marginal score</td>
+          <td>$$\nabla\log p_t(x)=\int \nabla\log p_t(x|z)\frac{p_t(x|z)p_{\mathrm{data}}(z)}{p_t(x)}dz$$</td>
+          <td>conditional score 的后验平均。</td>
+        </tr>
+        <tr>
+          <td>Flow Matching loss</td>
+          <td>$$\mathcal L_{\mathrm{FM}}=\mathbb E\|u_t^\theta(x)-u_t(x|z)\|^2$$</td>
+          <td>最优解为 marginal vector field。</td>
+        </tr>
+        <tr>
+          <td>Score Matching loss</td>
+          <td>$$\mathcal L_{\mathrm{SM}}=\mathbb E\|s_t^\theta(x)-\nabla\log p_t(x|z)\|^2$$</td>
+          <td>最优解为 marginal score。</td>
+        </tr>
+        <tr>
+          <td>Denoising score matching</td>
+          <td>$$\mathcal L_{\mathrm{DSM}}=\mathbb E\left\|s_t^\theta(\alpha_tz+\beta_t\epsilon)+\frac{\epsilon}{\beta_t}\right\|^2$$</td>
+          <td>网络本质上学习噪声。</td>
+        </tr>
+        <tr>
+          <td>Score 到 velocity</td>
+          <td>$$u_t(x)=a_t\nabla\log p_t(x)+b_tx$$</td>
+          <td>$a_t=\frac{\beta_t^2\dot\alpha_t}{\alpha_t}-\dot\beta_t\beta_t$，$b_t=\frac{\dot\alpha_t}{\alpha_t}$。</td>
+        </tr>
+        <tr>
+          <td>ODE 到 SDE</td>
+          <td>$$dX_t=\left[u_t(X_t)+\frac{\sigma_t^2}{2}\nabla\log p_t(X_t)\right]dt+\sigma_t dW_t$$</td>
+          <td>加入噪声后用 score correction 抵消额外扩散。</td>
+        </tr>
+        <tr>
+          <td>SDE 到 probability flow ODE</td>
+          <td>$$dX_t=\left[f_t(X_t)-\frac{g_t^2}{2}\nabla\log p_t(X_t)\right]dt$$</td>
+          <td>去掉随机项，但保持相同 marginal path。</td>
+        </tr>
+      </tbody>
+    </table>
+
+    <div class="box">
+      <strong>最终理解：</strong><br />
+      Flow Matching 学的是“点应该怎么动”；Score Matching 学的是“概率往哪里变高”。在 Gaussian probability path 下，二者通过
+      $$u_t(x)=a_t\nabla\log p_t(x)+b_tx$$
+      精确转换。因此 score 与 flow 的等价是“可转换的重参数化等价”，不是 $u_t=s_t$。
+    </div>
+  </section>
+
+  <p class="small">生成说明：本 HTML 使用 MathJax 渲染 LaTeX 公式；联网环境可直接打开并显示公式，离线环境可能需要本地 MathJax 资源。</p>
+</article>
+</main>
+</body>
+</html>
